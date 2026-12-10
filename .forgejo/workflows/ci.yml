@@ -1,0 +1,19 @@
+# Typecheck and unit tests. Node 24 runs the TypeScript sources directly, so
+# there is no build step.
+name: CI
+
+on:
+  push:
+    branches: [main, dev]
+  pull_request:
+
+jobs:
+  check:
+    runs-on: docker
+    container:
+      image: node:24-bookworm
+    timeout-minutes: 10
+    steps:
+      - uses: https://code.forgejo.org/actions/checkout@v4
+      - run: npm ci --no-audit --no-fund
+      - run: npm run check

@@ -1,0 +1,38 @@
+{
+  "name": "opencode-account-failover",
+  "version": "0.1.0",
+  "description": "OpenCode 2 plugin that switches to your next saved account when the active one hits a rate limit or usage cap.",
+  "type": "module",
+  "main": "src/account-failover.ts",
+  "files": [
+    "src"
+  ],
+  "license": "MIT",
+  "author": "Luciano Nery (https://lucianonery.dev)",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/LucianoNeryDev/opencode-account-failover.git"
+  },
+  "keywords": [
+    "opencode",
+    "opencode-plugin",
+    "rate-limit",
+    "failover"
+  ],
+  "engines": {
+    "node": ">=23.6"
+  },
+  "scripts": {
+    "test": "node --test test/",
+    "typecheck": "tsc --noEmit",
+    "check": "npm run typecheck && npm test"
+  },
+  "peerDependencies": {
+    "@opencode/plugin": ">=2.0.30"
+  },
+  "devDependencies": {
+    "@opencode/plugin": "2.0.30",
+    "@types/node": "^24.0.0",
+    "typescript": "^5.9.0"
+  }
+}
