@@ -69,9 +69,11 @@ The defaults need no changes. Two ways to adjust them:
 - `OPENCODE_FAILOVER_INTEGRATIONS=opencode-go,openrouter` limits the plugin to
   those providers. Unset, it manages every provider with two or more accounts.
 - Loaded as a package with options, it also reads `integrations`,
-  `quotaCooldownMs`, `rateLimitCooldownMs` and `settleMs` (how long after a
-  switch a failure is treated as a straggler from the previous account and
-  retried without switching again; default 20 seconds).
+  `quotaCooldownMs`, `rateLimitCooldownMs`, `settleMs` (fallback straggler
+  window when a request's active credential was not captured before sending;
+  default 20 seconds), and `fallbackRetryDelayMs` (backoff before retrying a
+  merely rate-limited account when every alternative is quota-exhausted;
+  default 2 seconds).
 
 ## Check your provider's terms
 
