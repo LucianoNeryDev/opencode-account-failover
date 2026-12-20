@@ -49,7 +49,7 @@ function createHarness(options: {
   }
 
   const handlers = createFailoverHandlers({
-    settings: { ...DEFAULTS, ...options.settings },
+    settings: { ...DEFAULTS, integrations: ["opencode-go"], ...options.settings },
     integration: {
       async get() {
         return { data: { connections: creds.map((c) => ({ type: "credential", id: c.id, label: c.label })) } }
@@ -111,6 +111,10 @@ describe("classify", () => {
   it("treats HTTP 429 and rate-limit wording as a rate limit", () => {
     assert.equal(classify({ type: "provider.unknown", message: "upstream", status: 429 }), "rate-limit")
     assert.equal(classify({ message: "Too Many Requests" }), "rate-limit")
+  })
+
+  it("never switches accounts on a free-tier limit", () => {
+    assert.equal(classify({ type: "provider.free-limit", message: "daily limit reached" }), undefined)
   })
 
   it("leaves failures another account cannot fix alone", () => {
@@ -183,8 +187,9 @@ describe("pickRecoveryCredential", () => {
 })
 
 describe("readSettings", () => {
-  it("defaults to every integration", () => {
+  it("manages no integration until one is named", () => {
     assert.deepEqual(readSettings(undefined, {}), DEFAULTS)
+    assert.deepEqual(DEFAULTS.integrations, [])
   })
 
   it("takes integrations from the environment", () => {
@@ -281,7 +286,7 @@ describe("createFailoverHandlers", () => {
     const runtime = createRuntime()
     const makeLocation = () =>
       createFailoverHandlers({
-        settings: DEFAULTS,
+        settings: { ...DEFAULTS, integrations: ["opencode-go"] },
         integration: {
           async get() {
             return { data: { connections: creds.map((c) => ({ type: "credential", id: c.id, label: c.label })) } }
@@ -455,5 +460,76 @@ describe("createFailoverHandlers", () => {
     }
     await h.onRetry(freshTurn)
     assert.equal(freshTurn.decision.retry, true)
+  })
+  it("does nothing for a provider the user has not opted in", async () => {
+    const h = createHarness({ settings: { integrations: [] } })
+    await h.onModelRequest({ sessionID: "s", model: { providerID: "opencode-go" } })
+    const event: RetryEvent = {
+      sessionID: "s",
+      model: { providerID: "opencode-go" },
+      error: { type: "provider.quota", message: "quota exceeded" },
+      attempt: 1,
+      decision: { retry: false },
+    }
+    await h.onRetry(event)
+    assert.deepEqual(h.activations, [])
+    assert.deepEqual(event.decision, { retry: false })
+  })
+
+  it("never retries an account sooner than its provider's retryAfterMs", async () => {
+    let now = 9_000_000
+    const h = createHarness({ initialActive: "acct2", clock: () => now })
+    await h.onModelRequest({ sessionID: "s", model: { providerID: "opencode-go" } })
+    now += 1_000
+    const limited: RetryEvent = {
+      sessionID: "s",
+      model: { providerID: "opencode-go" },
+      error: { type: "provider.rate-limit", message: "too many requests", status: 429, retryAfterMs: 60_000 },
+      attempt: 1,
+      decision: { retry: false },
+    }
+    await h.onRetry(limited)
+    assert.equal(h.getActive(), "acct1")
+
+    await h.onModelRequest({ sessionID: "s", model: { providerID: "opencode-go" } })
+    now += 2_000
+    const capped: RetryEvent = {
+      sessionID: "s",
+      model: { providerID: "opencode-go" },
+      error: { type: "provider.quota", message: "quota exceeded", retryAfterMs: 3_600_000 },
+      attempt: 2,
+      decision: { retry: false },
+    }
+    await h.onRetry(capped)
+    // acct2 asked for 60 s and only 2 s have passed: no retry may be scheduled before then.
+    if (capped.decision.retry) assert.ok(capped.decision.delay >= 58_000, `retry scheduled after ${capped.decision.delay} ms`)
+  })
+
+  it("waits out a short provider retryAfterMs before retrying a rate-limited account", async () => {
+    let now = 12_000_000
+    const h = createHarness({ initialActive: "acct2", clock: () => now, settings: { fallbackRetryDelayMs: 5_000 } })
+    await h.onModelRequest({ sessionID: "s", model: { providerID: "opencode-go" } })
+    now += 1_000
+    await h.onRetry({
+      sessionID: "s",
+      model: { providerID: "opencode-go" },
+      error: { type: "provider.rate-limit", message: "too many requests", status: 429, retryAfterMs: 4_000 },
+      attempt: 1,
+      decision: { retry: false },
+    })
+    await h.onModelRequest({ sessionID: "s", model: { providerID: "opencode-go" } })
+    now += 1_000
+    const capped: RetryEvent = {
+      sessionID: "s",
+      model: { providerID: "opencode-go" },
+      error: { type: "provider.quota", message: "quota exceeded", retryAfterMs: 3_600_000 },
+      attempt: 2,
+      decision: { retry: false },
+    }
+    await h.onRetry(capped)
+    assert.equal(h.getActive(), "acct2")
+    assert.equal(capped.decision.retry, true)
+    // At least the 3 s the provider still asks for, at most the configured 5 s.
+    if (capped.decision.retry) assert.ok(capped.decision.delay >= 3_000 && capped.decision.delay <= 5_000, `delay ${capped.decision.delay}`)
   })
 })
