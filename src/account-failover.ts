@@ -6,7 +6,10 @@ import { Plugin } from "@opencode/plugin"
  * When a model request fails because the active account hit a rate limit or a
  * usage cap, switch the provider's integration to the next saved account and
  * retry the same request on the same model. Accounts are the credentials you
- * add with `opencode auth login <provider>`; nothing else is configured.
+ * add with `opencode auth login <provider>`. Only providers named in
+ * `integrations` are managed, and only with accounts the user owns or is
+ * authorized to use under the provider's terms; a provider is never called
+ * sooner than its own `retryAfterMs`.
  *
  * The file is self-contained so it can be dropped into
  * ~/.config/opencode/plugins/ as is.
@@ -20,7 +23,10 @@ export interface Credential {
 }
 
 export interface Settings {
-  /** Integration IDs to manage. Empty means every integration with two or more saved accounts. */
+  /**
+   * Integration IDs whose saved accounts the plugin may switch between. Empty
+   * means none: the plugin only acts on providers the user names explicitly.
+   */
   readonly integrations: readonly string[]
   /** How long an account is skipped after a rate limit, in milliseconds. */
   readonly rateLimitCooldownMs: number
@@ -33,8 +39,9 @@ export interface Settings {
    */
   readonly settleMs: number
   /**
-   * Maximum backoff before retrying a merely rate-limited account when every
-   * alternative account is quota-exhausted.
+   * Longest wait before retrying a merely rate-limited account when every
+   * alternative account is quota-exhausted. The wait is never shorter than the
+   * provider's own `retryAfterMs`; when that is longer, the plugin does not retry.
    */
   readonly fallbackRetryDelayMs: number
 }
@@ -55,9 +62,15 @@ const QUOTA_TYPES = new Set([
   "provider.go-limit",
   "provider.budget-limit",
   "provider.model-budget-limit",
-  "provider.free-limit",
   "provider.chatgpt-limit",
 ])
+
+/**
+ * Limits that apply to a person rather than to one paid account. Moving to
+ * another account to get past them would evade the limit, so they are left to
+ * OpenCode.
+ */
+const NEVER_SWITCH_TYPES = new Set(["provider.free-limit"])
 
 const NON_RECOVERABLE_TYPES = new Set([
   "aborted",
@@ -80,6 +93,8 @@ const RATE_LIMIT_TEXT = /rate[ -]?limit|too many requests|\b429\b|overloaded|cap
 export interface CooldownEntry {
   readonly until: number
   readonly kind: ErrorKind
+  /** Earliest time the provider allows another request, from its `retryAfterMs`. */
+  readonly retryAt?: number
 }
 
 export interface SwitchRecord {
@@ -178,6 +193,7 @@ export function classify(error: unknown): ErrorKind | undefined {
   const type = error && typeof error === "object" ? (error as { type?: unknown }).type : undefined
   const status = error && typeof error === "object" ? (error as { status?: unknown }).status : undefined
   if (typeof type === "string") {
+    if (NEVER_SWITCH_TYPES.has(type)) return undefined
     if (QUOTA_TYPES.has(type)) return "quota"
     if (type === "provider.rate-limit") return "rate-limit"
     // Deterministic failures never improve on another account.
@@ -321,8 +337,9 @@ function parseState(raw: unknown, now: number): FailoverState {
         if (!entry || typeof entry !== "object") continue
         const until = (entry as { until?: unknown }).until
         const kind = (entry as { kind?: unknown }).kind
+        const retryAt = (entry as { retryAt?: unknown }).retryAt
         if (typeof until === "number" && Number.isFinite(until) && until > now && (kind === "quota" || kind === "rate-limit")) {
-          cooldowns[id] = { until, kind }
+          cooldowns[id] = typeof retryAt === "number" && Number.isFinite(retryAt) && retryAt > now ? { until, kind, retryAt } : { until, kind }
         }
       }
     }
@@ -345,11 +362,12 @@ function recordCooldown(
   credentialID: string,
   until: number,
   kind: ErrorKind,
+  retryAt?: number,
 ): void {
   const prev = state.cooldowns[credentialID]
-  if (!prev || prev.until < until || (prev.kind !== "quota" && kind === "quota")) {
-    state.cooldowns[credentialID] = { until, kind }
-  }
+  const latestRetryAt = Math.max(prev?.retryAt ?? 0, retryAt ?? 0) || undefined
+  const next = !prev || prev.until < until || (prev.kind !== "quota" && kind === "quota") ? { until, kind } : { until: prev.until, kind: prev.kind }
+  state.cooldowns[credentialID] = latestRetryAt ? { ...next, retryAt: latestRetryAt } : next
 }
 
 function cooldownUntilMap(cooldowns: Readonly<Record<string, CooldownEntry>>, now: number): Map<string, number> {
@@ -376,7 +394,7 @@ export function createFailoverHandlers(deps: FailoverDependencies): {
   const log = deps.log ?? defaultLog
 
   const manages = (integrationID: string): boolean =>
-    settings.integrations.length === 0 || settings.integrations.includes(integrationID)
+    settings.integrations.includes(integrationID)
 
   const stateKey = (integrationID: string): string => `state:${integrationID}`
   const requestKey = (sessionID: string, integrationID: string): string => `${sessionID}:${integrationID}`
@@ -491,6 +509,8 @@ export function createFailoverHandlers(deps: FailoverDependencies): {
     const state = await loadState(integrationID, t)
     const turn = getTurn(key)
     const durationMs = cooldownDurationMs(kind, event.error, settings)
+    const retryAfter = readRetryAfterMs(event.error)
+    const retryAt = retryAfter === undefined ? undefined : t + retryAfter
 
     const isStraggler = request
       ? request.credentialID !== active ||
@@ -499,7 +519,7 @@ export function createFailoverHandlers(deps: FailoverDependencies): {
 
     if (isStraggler) {
       if (request) {
-        recordCooldown(state, request.credentialID, t + durationMs, kind)
+        recordCooldown(state, request.credentialID, t + durationMs, kind, retryAt)
         await saveState(integrationID, state, t)
       }
       if (!isCooling(state.cooldowns, active, t) && turn.stragglers < credentials.length) {
@@ -511,7 +531,7 @@ export function createFailoverHandlers(deps: FailoverDependencies): {
     }
 
     if (active) {
-      recordCooldown(state, active, t + durationMs, kind)
+      recordCooldown(state, active, t + durationMs, kind, retryAt)
       await saveState(integrationID, state, t)
     }
 
@@ -534,9 +554,18 @@ export function createFailoverHandlers(deps: FailoverDependencies): {
     const fallbackCooldown = fallback ? state.cooldowns[fallback.id] : undefined
     const fallbackIsQuota = fallbackCooldown !== undefined && fallbackCooldown.kind === "quota" && fallbackCooldown.until > t
 
-    if (!budgetExhausted && kind === "quota" && fallback && !fallbackIsQuota && !turn.fallbackUsed) {
+    // The provider's own retryAfterMs is a floor: never call it sooner than it asked.
+    const providerWait = Math.max(0, (fallbackCooldown?.retryAt ?? t) - t)
+    if (
+      !budgetExhausted &&
+      kind === "quota" &&
+      fallback &&
+      !fallbackIsQuota &&
+      !turn.fallbackUsed &&
+      providerWait <= settings.fallbackRetryDelayMs
+    ) {
       const remaining = Math.max(0, (fallbackCooldown?.until ?? t) - t)
-      const delay = Math.min(Math.max(500, remaining), settings.fallbackRetryDelayMs)
+      const delay = Math.max(providerWait, Math.min(Math.max(500, remaining), settings.fallbackRetryDelayMs))
       await activate(fallback.id)
       state.lastSwitch = { at: now(), ...(active ? { from: active } : {}), to: fallback.id }
       await saveState(integrationID, state, t)
@@ -584,6 +613,9 @@ export default Plugin.define({
   id: "account-failover",
   async setup(ctx) {
     const settings = readSettings(ctx.options, process.env)
+    if (settings.integrations.length === 0) {
+      defaultLog("no providers named; set OPENCODE_FAILOVER_INTEGRATIONS or the integrations option to enable failover")
+    }
     const { onModelRequest, onRetry } = createFailoverHandlers({
       settings,
       integration: ctx.integration,
