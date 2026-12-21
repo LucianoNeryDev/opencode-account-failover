@@ -6,6 +6,35 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- The plugin manages only the providers named in `integrations` or
+  `OPENCODE_FAILOVER_INTEGRATIONS`. When none is named it does nothing and logs
+  a reminder; 0.1.0 managed every provider with two or more accounts.
+- Free-tier limits (`provider.free-limit`) never trigger a switch.
+- The README states who the plugin is for and what it must not be used for:
+  only accounts the user owns or is authorized to use, within the provider's
+  terms, and never to share accounts or get past a provider's limits.
+
+### Fixed
+
+- When every other account was cooling down, the recovery retry on a
+  rate-limited account fired after at most `fallbackRetryDelayMs` (2 s) even
+  if that account's provider had asked for a longer `retryAfterMs`. The
+  provider's wait is now a floor, and no retry is made when it exceeds
+  `fallbackRetryDelayMs`.
+- Stop treating post-switch failures on the newly activated account as
+  stragglers from the previous account by recording the active credential on
+  `model.request` and comparing it on `retry`.
+- Persist account cooldowns and last-switch state via plugin storage and
+  serialize switches process-wide across OpenCode locations so concurrent
+  worktrees and restarts respect existing quota caps and never cool down a
+  healthy replacement from an in-flight straggler.
+- Respect `retryAfterMs` on provider quota and rate-limit errors, recognize
+  `provider.go-limit` and `error.response.body`, and recover back to a merely
+  rate-limited account (after `fallbackRetryDelayMs`) instead of stranding
+  sessions on a quota-exhausted account.
+
 ## [0.1.0] - 2026-12-10
 
 ### Added
