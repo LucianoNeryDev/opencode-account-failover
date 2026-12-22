@@ -18,6 +18,10 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- When the active connection had no matching saved account (no active
+  credential, or an API key connection), failover skipped the first saved
+  account and tried the second first, in both the next-account choice and the
+  recovery choice. It now starts from the first saved account.
 - When every other account was cooling down, the recovery retry on a
   rate-limited account fired after at most `fallbackRetryDelayMs` (2 s) even
   if that account's provider had asked for a longer `retryAfterMs`. The

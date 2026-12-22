@@ -161,8 +161,13 @@ describe("nextCredential", () => {
   })
 
   it("starts from the first account when the active one is unknown", () => {
-    assert.equal(nextCredential(accounts, undefined, none, 0)?.id, "b")
-    assert.equal(nextCredential(accounts, "gone", none, 0)?.id, "b")
+    assert.equal(nextCredential(accounts, undefined, none, 0)?.id, "a")
+    assert.equal(nextCredential(accounts, "gone", none, 0)?.id, "a")
+  })
+
+  it("takes the second account when the first is cooling and the active one is unknown", () => {
+    assert.equal(nextCredential(accounts, undefined, new Map([["a", 100]]), 50)?.id, "b")
+    assert.equal(nextCredential(accounts, "gone", new Map([["a", 100], ["b", 100]]), 50)?.id, "c")
   })
 })
 
@@ -183,6 +188,19 @@ describe("pickRecoveryCredential", () => {
       c: { kind: "quota", until: 200_000 },
     }
     assert.equal(pickRecoveryCredential(accounts, "a", cooldowns, 100)?.id, "c")
+  })
+
+  it("considers the first saved account when the active one is unknown", () => {
+    const cooldowns: Record<string, CooldownEntry> = {
+      b: { kind: "quota", until: 200_000 },
+    }
+    assert.equal(pickRecoveryCredential(accounts, undefined, cooldowns, 100)?.id, "a")
+    assert.equal(pickRecoveryCredential(accounts, "gone", cooldowns, 100)?.id, "a")
+    const aQuota: Record<string, CooldownEntry> = {
+      a: { kind: "quota", until: 200_000 },
+      c: { kind: "quota", until: 900_000 },
+    }
+    assert.equal(pickRecoveryCredential(accounts, undefined, aQuota, 100)?.id, "b")
   })
 })
 
