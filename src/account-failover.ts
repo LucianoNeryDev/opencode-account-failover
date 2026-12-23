@@ -240,8 +240,11 @@ export function nextCredential(
 ): Credential | undefined {
   if (credentials.length < 2) return undefined
   const start = credentials.findIndex((c) => c.id === activeID)
+  // An unknown active id (no credential or an API key connection) starts
+  // before the first saved account, so the first one is tried first.
+  const base = start < 0 ? -1 : start
   for (let step = 1; step <= credentials.length; step++) {
-    const candidate = credentials[(Math.max(start, 0) + step) % credentials.length]!
+    const candidate = credentials[(base + step) % credentials.length]!
     if (candidate.id === activeID) continue
     if ((coolingUntil.get(candidate.id) ?? 0) > now) continue
     return candidate
@@ -261,16 +264,15 @@ export function pickRecoveryCredential(
   now: number,
 ): Credential | undefined {
   if (credentials.length < 2) return undefined
-  const start = Math.max(
-    credentials.findIndex((c) => c.id === activeID),
-    0,
-  )
+  const start = credentials.findIndex((c) => c.id === activeID)
+  // An unknown active id starts before the first saved account, as above.
+  const base = start < 0 ? -1 : start
   let best: Credential | undefined
   let bestIsQuota = true
   let bestUntil = Infinity
 
   for (let step = 1; step <= credentials.length; step++) {
-    const candidate = credentials[(start + step) % credentials.length]!
+    const candidate = credentials[(base + step) % credentials.length]!
     if (candidate.id === activeID) continue
     const entry = cooldowns[candidate.id]
     const until = entry && entry.until > now ? entry.until : 0
