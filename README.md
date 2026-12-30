@@ -17,14 +17,12 @@ the plugin to share or pool accounts between people, to rotate accounts in
 order to avoid a provider's limits, or with free tiers. Read your provider's
 terms before you add a second account.
 
-The plugin is built to stay inside provider limits. The items marked
-*unreleased* are on the `dev` branch and not yet in version 0.1.0.
+The plugin is built to stay inside provider limits.
 
-- It does nothing until you name the providers it may manage (*unreleased*).
-- It never switches accounts on a free-tier limit (`provider.free-limit`,
-  *unreleased*).
+- It does nothing until you name the providers it may manage.
+- It never switches accounts on a free-tier limit (`provider.free-limit`).
 - An account that failed is not used again until its cooldown ends, and never
-  sooner than the provider's own `retryAfterMs` (*unreleased*).
+  sooner than the provider's own `retryAfterMs`.
 - Retries are bounded: a session stops after two full passes through your
   accounts, and every other failure is left to OpenCode.
 
@@ -99,8 +97,8 @@ Requires OpenCode 2.2 or later.
 
 - `OPENCODE_FAILOVER_INTEGRATIONS=<provider>,<provider>` names the providers
   whose saved accounts the plugin may switch between. Unset, it manages none
-  and logs a reminder at startup. (Unreleased: version 0.1.0 managed every
-  provider with two or more accounts when this was unset.)
+  and logs a reminder at startup. (Version 0.1.0 managed every provider
+  with two or more accounts when this was unset.)
 - Loaded as a package with options, it also reads `integrations`,
   `quotaCooldownMs`, `rateLimitCooldownMs`, `settleMs` (fallback straggler
   window when a request's active credential was not captured before sending;
