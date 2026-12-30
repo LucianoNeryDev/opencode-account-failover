@@ -18,6 +18,16 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- Provider-wide overload errors (Anthropic 529 "Overloaded", "at capacity",
+  "capacity reached") no longer count as an account rate limit: the plugin
+  cooled healthy accounts and rotated for nothing. Only `provider.rate-limit`,
+  HTTP 429 and rate-limit or "too many requests" wording trigger a switch.
+- After a session itself switched accounts, a failure on the new account
+  within `settleMs` was taken for a straggler retry, so it cooled nothing and
+  tried no further account until the retry budget ran out. A session that
+  took the switch, or already used its settle retry since the last switch, is
+  no longer treated as a straggler and moves on to the next account;
+  stragglers from other sessions still get one retry without a switch.
 - When the active connection had no matching saved account (no active
   credential, or an API key connection), failover skipped the first saved
   account and tried the second first, in both the next-account choice and the
