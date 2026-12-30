@@ -88,7 +88,7 @@ const NON_RECOVERABLE_TYPES = new Set([
 
 const QUOTA_TEXT =
   /usage limit (has been )?reached|(monthly|weekly|daily) (usage )?limit|quota (exceeded|exhausted)|insufficient (quota|credits?|balance)|out of credits|billing (hard )?limit/
-const RATE_LIMIT_TEXT = /rate[ -]?limit|too many requests|\b429\b|overloaded|capacity (exhausted|reached)|at capacity/
+const RATE_LIMIT_TEXT = /rate[ -]?limit|too many requests|\b429\b/
 
 export interface CooldownEntry {
   readonly until: number
@@ -118,6 +118,10 @@ export interface TurnState {
   stragglers: number
   fallbackUsed: boolean
   awaitingRetry: boolean
+  /** This session itself took a switch path since its last request. */
+  switched: boolean
+  /** This session already used its settle retry since the last switch. */
+  settled: boolean
 }
 
 export interface FailoverRuntime {
@@ -456,7 +460,14 @@ export function createFailoverHandlers(deps: FailoverDependencies): {
   const getTurn = (key: string): TurnState => {
     let turn = runtime.turns.get(key)
     if (!turn) {
-      turn = { switches: 0, stragglers: 0, fallbackUsed: false, awaitingRetry: false }
+      turn = {
+        switches: 0,
+        stragglers: 0,
+        fallbackUsed: false,
+        awaitingRetry: false,
+        switched: false,
+        settled: false,
+      }
       runtime.turns.set(key, turn)
     }
     return turn
@@ -472,6 +483,8 @@ export function createFailoverHandlers(deps: FailoverDependencies): {
       turn.switches = 0
       turn.stragglers = 0
       turn.fallbackUsed = false
+      turn.switched = false
+      turn.settled = false
     }
     turn.awaitingRetry = false
 
@@ -514,10 +527,14 @@ export function createFailoverHandlers(deps: FailoverDependencies): {
     const retryAfter = readRetryAfterMs(event.error)
     const retryAt = retryAfter === undefined ? undefined : t + retryAfter
 
+    const switchWindow =
+      Boolean(state.lastSwitch && state.lastSwitch.to === active) && t - state.lastSwitch!.at < settings.settleMs
+    // A session that took the switch itself, or already used its settle retry
+    // since the last switch, is not a straggler: this failure is on the new account.
     const isStraggler = request
       ? request.credentialID !== active ||
         Boolean(state.lastSwitch && state.lastSwitch.to === active && request.at < state.lastSwitch.at)
-      : Boolean(state.lastSwitch && state.lastSwitch.to === active && t - state.lastSwitch.at < settings.settleMs)
+      : switchWindow && !turn.switched && !turn.settled
 
     if (isStraggler) {
       if (request) {
@@ -526,6 +543,7 @@ export function createFailoverHandlers(deps: FailoverDependencies): {
       }
       if (!isCooling(state.cooldowns, active, t) && turn.stragglers < credentials.length) {
         turn.stragglers++
+        turn.settled = true
         turn.awaitingRetry = true
         event.decision = { retry: true, delay: 0 }
         return
@@ -546,6 +564,8 @@ export function createFailoverHandlers(deps: FailoverDependencies): {
       state.lastSwitch = { at: now(), ...(active ? { from: active } : {}), to: next.id }
       await saveState(integrationID, state, t)
       turn.switches++
+      turn.switched = true
+      turn.settled = false
       turn.awaitingRetry = true
       log(`${integrationID}: ${kind} on ${from}; switched to ${next.label}`)
       event.decision = { retry: true, delay: 0 }
@@ -573,6 +593,8 @@ export function createFailoverHandlers(deps: FailoverDependencies): {
       await saveState(integrationID, state, t)
       turn.fallbackUsed = true
       turn.switches++
+      turn.switched = true
+      turn.settled = false
       turn.awaitingRetry = true
       log(`${integrationID}: ${kind} on ${from}; every other account is rate-limited, retrying ${fallback.label} in ${delay}ms`)
       event.decision = { retry: true, delay }
@@ -588,6 +610,8 @@ export function createFailoverHandlers(deps: FailoverDependencies): {
         await activate(fallback.id)
         state.lastSwitch = { at: now(), from: active, to: fallback.id }
         await saveState(integrationID, state, t)
+        turn.switched = true
+        turn.settled = false
         log(`${integrationID}: ${kind} on ${from}; every other account is cooling down (restored ${fallback.label} as active)`)
         return
       }

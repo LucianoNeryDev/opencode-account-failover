@@ -122,6 +122,10 @@ describe("classify", () => {
     assert.equal(classify({ type: "provider.invalid-request", message: "bad schema" }), undefined)
     assert.equal(classify({ type: "provider.unsupported-operation", message: "unsupported" }), undefined)
     assert.equal(classify({ type: "provider.transport", message: "socket hang up" }), undefined)
+    // Provider-wide overload and capacity errors are not account rate limits.
+    assert.equal(classify({ type: "provider.overloaded", message: "Overloaded", status: 529 }), undefined)
+    assert.equal(classify({ message: "The engine is at capacity" }), undefined)
+    assert.equal(classify({ type: "provider.overloaded", message: "capacity reached" }), undefined)
     assert.equal(classify(undefined), undefined)
   })
 })
@@ -283,6 +287,61 @@ describe("createFailoverHandlers", () => {
     await h.onRetry(retry3)
     assert.equal(h.getActive(), "acct2")
     assert.deepEqual(retry3.decision, { retry: true, delay: 2000 })
+  })
+
+  it("switches again when the new account is limited within the settle window", async () => {
+    let now = 15_000_000
+    const creds = [
+      { id: "a", label: "Account A" },
+      { id: "b", label: "Account B" },
+      { id: "c", label: "Account C" },
+    ]
+    const h = createHarness({ credentials: creds, initialActive: "a", clock: () => now })
+    await h.onModelRequest({ sessionID: "s1", model: { providerID: "opencode-go" } })
+    now += 100
+    const first: RetryEvent = {
+      sessionID: "s1",
+      model: { providerID: "opencode-go" },
+      error: { type: "provider.go-limit", message: "usage limit reached", status: 429 },
+      attempt: 2,
+      decision: { retry: false },
+    }
+    await h.onRetry(first)
+    assert.equal(h.getActive(), "b")
+    assert.deepEqual(first.decision, { retry: true, delay: 0 })
+
+    // The same session fails on b within settleMs: it is not a straggler, switch on to c.
+    now += 100
+    const second: RetryEvent = {
+      sessionID: "s1",
+      model: { providerID: "opencode-go" },
+      error: { type: "provider.go-limit", message: "usage limit reached", status: 429 },
+      attempt: 3,
+      decision: { retry: false },
+    }
+    await h.onRetry(second)
+    assert.equal(h.getActive(), "c")
+    assert.deepEqual(h.activations, ["b", "c"])
+    assert.deepEqual(second.decision, { retry: true, delay: 0 })
+    const state = (await h.storage.get("state:opencode-go")) as {
+      cooldowns: Record<string, { kind: string }>
+    }
+    assert.equal(state.cooldowns["a"]?.kind, "quota")
+    assert.equal(state.cooldowns["b"]?.kind, "quota")
+
+    // Another session's straggler within settleMs still gets one retry with no switch.
+    now += 100
+    const straggler: RetryEvent = {
+      sessionID: "s2",
+      model: { providerID: "opencode-go" },
+      error: { type: "provider.rate-limit", message: "too many requests", status: 429 },
+      attempt: 1,
+      decision: { retry: false },
+    }
+    await h.onRetry(straggler)
+    assert.equal(h.getActive(), "c")
+    assert.deepEqual(h.activations, ["b", "c"])
+    assert.deepEqual(straggler.decision, { retry: true, delay: 0 })
   })
 
   it("coordinates across plugin instances so an in-flight straggler does not cool down the newly activated account", async () => {

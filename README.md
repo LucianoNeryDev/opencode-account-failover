@@ -104,7 +104,8 @@ Requires OpenCode 2.2 or later.
 - Loaded as a package with options, it also reads `integrations`,
   `quotaCooldownMs`, `rateLimitCooldownMs`, `settleMs` (fallback straggler
   window when a request's active credential was not captured before sending;
-  default 20 seconds), and `fallbackRetryDelayMs` (the longest wait before
+  a session that just switched accounts is not a straggler; default
+  20 seconds), and `fallbackRetryDelayMs` (the longest wait before
   retrying a merely rate-limited account when every alternative is
   quota-exhausted; never shorter than that provider's `retryAfterMs`, and no
   retry when the provider asks for longer; default 2 seconds).
